@@ -6,7 +6,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
-const REQUEST_TIMEOUT_MS = 10_000;
+class UrlValidationError extends Error {}\n\nconst REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 
@@ -46,15 +46,15 @@ function isPublicIp(address: string): boolean {
 
 function validateUrl(url: URL): void {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("Only HTTP and HTTPS URLs are supported.");
+    throw new UrlValidationError("Only HTTP and HTTPS URLs are supported.");
   }
   if (url.username || url.password) {
-    throw new Error("URLs containing credentials are not allowed.");
+    throw new UrlValidationError("URLs containing credentials are not allowed.");
   }
 
   const expectedPort = url.protocol === "https:" ? "443" : "80";
   if (url.port && url.port !== expectedPort) {
-    throw new Error("Custom ports are not allowed.");
+    throw new UrlValidationError("Custom ports are not allowed.");
   }
 
   const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
@@ -63,7 +63,7 @@ function validateUrl(url: URL): void {
     hostname === "localhost" ||
     BLOCKED_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))
   ) {
-    throw new Error("Local and private hostnames are not allowed.");
+    throw new UrlValidationError("Local and private hostnames are not allowed.");
   }
 }
 
@@ -73,14 +73,14 @@ async function resolvePublicAddress(hostname: string): Promise<string> {
 
   if (family) {
     if (!isPublicIp(normalizedHost)) {
-      throw new Error("URLs resolving to private or reserved IP addresses are not allowed.");
+      throw new UrlValidationError("URLs resolving to private or reserved IP addresses are not allowed.");
     }
     return normalizedHost;
   }
 
   const records = await lookup(normalizedHost, { all: true, verbatim: true });
   if (!records.length || records.some((record) => !isPublicIp(record.address))) {
-    throw new Error("The hostname resolves to a private or reserved IP address.");
+    throw new UrlValidationError("The hostname resolves to a private or reserved IP address.");
   }
   return records[0].address;
 }
@@ -252,6 +252,11 @@ export async function POST(request: NextRequest) {
     const message = error instanceof Error ? error.message : "Unable to fetch the requested URL.";
     const timedOut = message.toLowerCase().includes("timed out");
     const cancelled = request.signal.aborted;
+    const clientError =
+      error instanceof UrlValidationError ||
+      message.includes("redirected too many times") ||
+      message.includes("does not return HTML") ||
+      message.includes("does not appear to be valid HTML");
     return NextResponse.json(
       {
         error: cancelled
@@ -260,7 +265,7 @@ export async function POST(request: NextRequest) {
             ? "Request timed out. The website took too long to respond."
             : message,
       },
-      { status: cancelled || timedOut ? 408 : 400 }
+      { status: cancelled || timedOut ? 408 : clientError ? 400 : 502 }
     );
   }
 }
