@@ -24,9 +24,12 @@ export function UrlFetcher({ onOGTagsFetched }: UrlFetcherProps) {
       return
     }
 
-    // Basic URL validation
     try {
-      new URL(url)
+      const parsedUrl = new URL(url.trim())
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        setError("Only HTTP and HTTPS URLs are supported.")
+        return
+      }
     } catch {
       setError("Please enter a valid URL (include http:// or https://)")
       return
@@ -36,119 +39,47 @@ export function UrlFetcher({ onOGTagsFetched }: UrlFetcherProps) {
     setError(null)
 
     try {
-      // First, try our own API route (recommended approach)
-      try {
-        console.log("Trying internal API route...")
-        const response = await fetch('/api/fetch-url', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ url }),
-        })
+      const response = await fetch("/api/fetch-url", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ url: url.trim() }),
+      })
 
-        const data = await response.json()
+      const data = await response.json().catch(() => ({}))
 
-        if (response.ok && data.html) {
-          onOGTagsFetched(data.html)
-          toast.success("OG tags fetched successfully!")
-          return // Success, exit early
-        } else {
-          throw new Error(data.error || "API route failed")
-        }
-      } catch (apiError) {
-        console.warn("Internal API failed:", apiError)
-        // Continue to fallback proxies
+      if (!response.ok) {
+        throw new Error(data.error || `Request failed with status ${response.status}`)
       }
 
-      // Fallback to external CORS proxy services
-      console.log("Trying external proxy services as fallback...")
-      const proxies = [
-        `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
-        `https://corsproxy.io/?${encodeURIComponent(url)}`
-      ]
-
-      let success = false
-      let lastError = ""
-
-      for (const proxyUrl of proxies) {
-        try {
-          console.log(`Trying proxy: ${proxyUrl}`)
-          
-          const response = await fetch(proxyUrl, {
-            method: 'GET',
-            headers: {
-              'Accept': 'application/json',
-            },
-          })
-
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`)
-          }
-
-          let htmlContent = ""
-
-          // Handle different proxy response formats
-          if (proxyUrl.includes('allorigins.win')) {
-            const data = await response.json()
-            if (data.contents) {
-              htmlContent = data.contents
-            } else {
-              throw new Error("No content in allorigins response")
-            }
-          } else if (proxyUrl.includes('corsproxy.io')) {
-            htmlContent = await response.text()
-          } else {
-            htmlContent = await response.text()
-          }
-
-          if (htmlContent && htmlContent.length > 0) {
-            onOGTagsFetched(htmlContent)
-            toast.success("OG tags fetched via proxy!")
-            success = true
-            break
-          } else {
-            throw new Error("Empty response content")
-          }
-        } catch (proxyError) {
-          console.warn(`Proxy ${proxyUrl} failed:`, proxyError)
-          lastError = proxyError instanceof Error ? proxyError.message : "Unknown error"
-          continue
-        }
+      if (typeof data.html !== "string" || !data.html) {
+        throw new Error("The website did not return HTML content.")
       }
 
-      if (!success) {
-        throw new Error(lastError || "All proxy services failed")
+      onOGTagsFetched(data.html)
+      if (typeof data.url === "string") {
+        setUrl(data.url)
       }
-
-    } catch (err) {
-      console.error("URL fetch error:", err)
-      const errorMessage = err instanceof Error ? err.message : "Unknown error"
-      
-      if (errorMessage.includes("CORS") || errorMessage.includes("cross-origin")) {
-        setError("CORS error: The website blocks cross-origin requests. Try a different URL or implement a backend proxy.")
-      } else if (errorMessage.includes("network") || errorMessage.includes("fetch")) {
-        setError("Network error: Please check your internet connection and try again.")
-      } else if (errorMessage.includes("404") || errorMessage.includes("not found")) {
-        setError("URL not found (404). Please check if the URL is correct and accessible.")
-      } else {
-        setError(`Failed to fetch URL: ${errorMessage}. This might be due to CORS restrictions or the proxy service being unavailable.`)
-      }
-      
+      toast.success("OG tags fetched successfully!")
+    } catch (fetchError) {
+      const message =
+        fetchError instanceof Error ? fetchError.message : "Unable to fetch this URL."
+      setError(message)
       toast.error("Failed to fetch URL")
     } finally {
       setLoading(false)
     }
   }
 
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") {
-      fetchUrl()
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && !loading) {
+      event.preventDefault()
+      void fetchUrl()
     }
   }
 
   const loadDemoContent = () => {
-    // Demo GitHub.com OG tags for testing purposes
     const demoOGTags = `<meta property="og:url" content="https://github.com">
 <meta property="og:site_name" content="GitHub">
 <meta property="og:title" content="GitHub: Let's build from here">
@@ -167,6 +98,7 @@ export function UrlFetcher({ onOGTagsFetched }: UrlFetcherProps) {
 
     onOGTagsFetched(demoOGTags)
     setUrl("https://github.com")
+    setError(null)
     toast.success("Demo OG tags loaded!")
   }
 
@@ -181,24 +113,20 @@ export function UrlFetcher({ onOGTagsFetched }: UrlFetcherProps) {
           Enter a URL to fetch and analyze its Open Graph tags
         </p>
       </CardHeader>
-      
+
       <CardContent className="space-y-4">
         <div className="flex space-x-2">
           <Input
             type="url"
             placeholder="https://example.com"
             value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            onKeyPress={handleKeyPress}
+            onChange={(event) => setUrl(event.target.value)}
+            onKeyDown={handleKeyDown}
             disabled={loading}
             className="flex-1"
           />
-          <Button onClick={fetchUrl} disabled={loading || !url.trim()}>
-            {loading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              "Fetch"
-            )}
+          <Button onClick={() => void fetchUrl()} disabled={loading || !url.trim()}>
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Fetch"}
           </Button>
         </div>
 
@@ -209,19 +137,19 @@ export function UrlFetcher({ onOGTagsFetched }: UrlFetcherProps) {
           </Alert>
         )}
 
-        <div className="text-xs text-muted-foreground space-y-1">
+        <div className="space-y-1 text-xs text-muted-foreground">
           <p>
-            <Badge variant="secondary" className="mr-2">How it works</Badge>
-            We first try our server-side API, then fallback to CORS proxies if needed.
+            <Badge variant="secondary" className="mr-2">Protected fetch</Badge>
+            Requests are validated and fetched through the server-side URL checker.
           </p>
           <p className="ml-20">
-            Some websites may block requests or have strict security policies.
+            Local and private network addresses are blocked, including redirect destinations.
           </p>
         </div>
 
-        <div className="border-t pt-4 space-y-4">
+        <div className="space-y-4 border-t pt-4">
           <div>
-            <p className="text-sm font-medium mb-2">Try Demo Mode:</p>
+            <p className="mb-2 text-sm font-medium">Try Demo Mode:</p>
             <Button
               variant="outline"
               size="sm"
@@ -231,19 +159,19 @@ export function UrlFetcher({ onOGTagsFetched }: UrlFetcherProps) {
             >
               Load Demo OG Tags (GitHub.com)
             </Button>
-            <p className="text-xs text-muted-foreground mt-1">
+            <p className="mt-1 text-xs text-muted-foreground">
               See how the fetcher works with sample GitHub OG tags
             </p>
           </div>
 
           <div>
-            <p className="text-sm font-medium mb-2">Popular Examples:</p>
+            <p className="mb-2 text-sm font-medium">Popular Examples:</p>
             <div className="flex flex-wrap gap-2">
               {[
                 "https://github.com",
                 "https://vercel.com",
                 "https://nextjs.org",
-                "https://tailwindcss.com"
+                "https://tailwindcss.com",
               ].map((exampleUrl) => (
                 <Button
                   key={exampleUrl}
@@ -262,4 +190,4 @@ export function UrlFetcher({ onOGTagsFetched }: UrlFetcherProps) {
       </CardContent>
     </Card>
   )
-} 
+}
